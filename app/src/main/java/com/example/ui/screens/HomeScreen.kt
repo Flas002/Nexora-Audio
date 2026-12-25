@@ -392,6 +392,9 @@ fun HomeScreen(
                                             append(formatDurationHuman(tgt.durationMs))
                                             if (tTrack != null) {
                                                 append(" • ${tTrack.codecName} • ${tTrack.sampleRateHz / 1000} kHz ${tTrack.channelLayoutLabel}")
+                                                if (tTrack.decoderName?.startsWith("FFmpegKit") == true) {
+                                                    append(" • FFmpeg")
+                                                }
                                             }
                                         },
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),

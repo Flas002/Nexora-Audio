@@ -74,11 +74,11 @@ data class MainUiState(
             referenceMedia == null -> "Select a reference video or audio file to continue."
             selectedReferenceTrack == null -> "No reference audio track selected inside '${referenceMedia.displayName}'."
             !selectedReferenceTrack.isSupportedByDevice ->
-                "Reference track ${selectedReferenceTrack.codecName} (${selectedReferenceTrack.mimeType}) has no decoder on this device. Choose another track or use a build with FFmpeg."
+                "Reference track ${selectedReferenceTrack.codecName} (${selectedReferenceTrack.mimeType}) has no decoder on this device or in the bundled FFmpeg build. Choose another track."
             targetMedia == null -> "Select a target dubbed audio file to continue."
             selectedTargetTrack == null -> "No audio track detected inside '${targetMedia.displayName}'."
             !selectedTargetTrack.isSupportedByDevice ->
-                "Target codec ${selectedTargetTrack.codecName} (${selectedTargetTrack.mimeType}) has no decoder on this device. Convert to WAV/AAC/FLAC or use a custom FFmpeg build."
+                "Target codec ${selectedTargetTrack.codecName} (${selectedTargetTrack.mimeType}) has no decoder on this device or in the bundled FFmpeg build. Convert to WAV/AAC/FLAC to continue."
             else -> null
         }
 
@@ -563,6 +563,7 @@ class NexoraViewModel(
                                 delayMs = delayMs,
                                 format = state.audioExportFormat,
                                 outputUri = outputUri,
+                                targetAudioStreamOrdinal = state.selectedTargetTrack?.audioStreamOrdinal ?: 0,
                                 onStage = { msg, frac ->
                                     _uiState.update {
                                         it.copy(
@@ -610,6 +611,7 @@ class NexoraViewModel(
                                 delayMs = delayMs,
                                 outputLanguageCode = state.outputLanguageCode,
                                 outputUri = outputUri,
+                                targetAudioStreamOrdinal = state.selectedTargetTrack?.audioStreamOrdinal ?: 0,
                                 onStage = { msg, frac ->
                                     _uiState.update {
                                         it.copy(

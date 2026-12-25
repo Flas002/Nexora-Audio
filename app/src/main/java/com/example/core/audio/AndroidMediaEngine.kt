@@ -12,6 +12,7 @@ import android.os.StatFs
 import android.provider.OpenableColumns
 import com.example.core.dsp.AudioResampler
 import com.example.core.ffmpeg.CodecCapabilityRegistry
+import com.example.core.ffmpeg.FfmpegKitEngine
 import com.example.core.model.AudioExportFormat
 import com.example.core.model.AudioTrackInfo
 import com.example.core.model.MediaFileInfo
@@ -161,26 +162,44 @@ class AndroidMediaEngine(private val context: Context) {
                         val lang = if (format.containsKey(MediaFormat.KEY_LANGUAGE)) {
                             format.getString(MediaFormat.KEY_LANGUAGE).orEmpty()
                         } else "und"
-                        val decoders = CodecCapabilityRegistry.findDecoders(normalizedMime, format)
-                        val supported = decoders.isNotEmpty() || CodecCapabilityRegistry.isMimeSupported(normalizedMime, format)
+                        val mcDecoders = CodecCapabilityRegistry.findMediaCodecDecodersOnly(normalizedMime, format)
+                        val ffDecoder = FfmpegKitEngine.findDecoderLabelForMime(normalizedMime)
+                        val chosenDecoder = mcDecoders.firstOrNull() ?: ffDecoder
+                        val supported = chosenDecoder != null
+                        val ordinal = audioTracks.size
 
                         audioTracks.add(
                             AudioTrackInfo(
                                 trackIndex = i,
+                                audioStreamOrdinal = ordinal,
                                 codecName = CodecCapabilityRegistry.prettyCodecName(normalizedMime),
                                 mimeType = normalizedMime,
                                 language = lang,
-                                title = "Track ${audioTracks.size + 1} • ${CodecCapabilityRegistry.prettyCodecName(normalizedMime)}",
+                                title = "Track ${ordinal + 1} • ${CodecCapabilityRegistry.prettyCodecName(normalizedMime)}",
                                 channelCount = channels,
                                 sampleRateHz = sampleRate,
                                 bitrateBps = bitrate,
                                 durationMs = durationMs,
                                 isSupportedByDevice = supported,
-                                decoderName = decoders.firstOrNull(),
+                                decoderName = chosenDecoder,
                             ),
                         )
                     }
                 }
+            }
+
+            if (audioTracks.isEmpty() && FfmpegKitEngine.isAvailable) {
+                val probed = runCatching {
+                    FfmpegKitEngine.inspectMedia(
+                        context = context,
+                        uri = uri,
+                        displayName = displayName,
+                        sizeBytes = sizeBytes,
+                        containerLabel = containerLabel,
+                        mimeHint = mimeHint,
+                    )
+                }.getOrNull()
+                if (probed != null && probed.audioTracks.isNotEmpty()) return probed
             }
 
             return MediaFileInfo(
@@ -194,6 +213,19 @@ class AndroidMediaEngine(private val context: Context) {
                 audioTracks = audioTracks,
             )
         } catch (e: Exception) {
+            if (FfmpegKitEngine.isAvailable) {
+                val probed = runCatching {
+                    FfmpegKitEngine.inspectMedia(
+                        context = context,
+                        uri = uri,
+                        displayName = displayName,
+                        sizeBytes = sizeBytes,
+                        containerLabel = containerLabel,
+                        mimeHint = mimeHint,
+                    )
+                }.getOrNull()
+                if (probed != null) return probed
+            }
             throw IllegalStateException(
                 "Could not read '$displayName'. This container ($containerLabel) or codec may require a custom FFmpeg build. Details: ${e.message}",
                 e,
@@ -215,6 +247,7 @@ class AndroidMediaEngine(private val context: Context) {
         startMs: Long,
         durationMs: Long,
         targetSampleRateHz: Int = AudioResampler.ANALYSIS_SAMPLE_RATE,
+        audioStreamOrdinal: Int = 0,
     ): DecodedWindow {
         currentCoroutineContext().ensureActive()
 
@@ -252,9 +285,21 @@ class AndroidMediaEngine(private val context: Context) {
             val rawMime = format.getString(MediaFormat.KEY_MIME)
                 ?: throw IllegalStateException("Track $trackIndex missing MIME type")
             val mime = CodecCapabilityRegistry.normalizeTrackMime(rawMime, displayName)
-            if (!CodecCapabilityRegistry.isMimeSupported(mime, format)) {
+            if (CodecCapabilityRegistry.findMediaCodecDecodersOnly(mime, format).isEmpty()) {
+                if (FfmpegKitEngine.canDecodeMime(mime)) {
+                    return FfmpegKitEngine.decodeWindowMono(
+                        context = context,
+                        uri = uri,
+                        displayName = displayName,
+                        audioStreamOrdinal = audioStreamOrdinal,
+                        startMs = startMs,
+                        durationMs = durationMs,
+                        targetSampleRateHz = targetSampleRateHz,
+                        tempDir = tempDir,
+                    )
+                }
                 throw IllegalStateException(
-                    "Codec ${CodecCapabilityRegistry.prettyCodecName(mime)} ($mime) has no decoder on this device. Install/build the custom ARM64 FFmpeg module to decode it.",
+                    "Codec ${CodecCapabilityRegistry.prettyCodecName(mime)} ($mime) has no decoder on this device or in the bundled FFmpeg build.",
                 )
             }
 
@@ -357,6 +402,21 @@ class AndroidMediaEngine(private val context: Context) {
                 originalChannels = srcChannels,
                 originalSampleRateHz = srcSampleRate,
             )
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (FfmpegKitEngine.isAvailable) {
+                return FfmpegKitEngine.decodeWindowMono(
+                    context = context,
+                    uri = uri,
+                    displayName = displayName,
+                    audioStreamOrdinal = audioStreamOrdinal,
+                    startMs = startMs,
+                    durationMs = durationMs,
+                    targetSampleRateHz = targetSampleRateHz,
+                    tempDir = tempDir,
+                )
+            }
+            throw e
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
@@ -374,6 +434,7 @@ class AndroidMediaEngine(private val context: Context) {
         trackIndex: Int,
         destPcmFile: File,
         maxDurationMs: Long = Long.MAX_VALUE,
+        audioStreamOrdinal: Int = 0,
         onProgress: (Float) -> Unit = {},
     ): Pair<Int, Int> {
         currentCoroutineContext().ensureActive()
@@ -426,6 +487,22 @@ class AndroidMediaEngine(private val context: Context) {
             val rawMime = format.getString(MediaFormat.KEY_MIME)
                 ?: throw IllegalStateException("Missing MIME type")
             val mime = CodecCapabilityRegistry.normalizeTrackMime(rawMime, displayName)
+            if (CodecCapabilityRegistry.findMediaCodecDecodersOnly(mime, format).isEmpty()) {
+                if (FfmpegKitEngine.canDecodeMime(mime)) {
+                    return FfmpegKitEngine.decodeTrackToPcm16File(
+                        context = context,
+                        uri = uri,
+                        displayName = displayName,
+                        audioStreamOrdinal = audioStreamOrdinal,
+                        destPcmFile = destPcmFile,
+                        maxDurationMs = maxDurationMs,
+                        onProgress = onProgress,
+                    )
+                }
+                throw IllegalStateException(
+                    "Codec ${CodecCapabilityRegistry.prettyCodecName(mime)} ($mime) has no decoder on this device or in the bundled FFmpeg build.",
+                )
+            }
             val totalDurationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
                 format.getLong(MediaFormat.KEY_DURATION)
             } else 1L
@@ -509,6 +586,20 @@ class AndroidMediaEngine(private val context: Context) {
                 }
             }
             return Pair(sampleRate, channels)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (FfmpegKitEngine.isAvailable) {
+                return FfmpegKitEngine.decodeTrackToPcm16File(
+                    context = context,
+                    uri = uri,
+                    displayName = displayName,
+                    audioStreamOrdinal = audioStreamOrdinal,
+                    destPcmFile = destPcmFile,
+                    maxDurationMs = maxDurationMs,
+                    onProgress = onProgress,
+                )
+            }
+            throw e
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
@@ -527,6 +618,7 @@ class AndroidMediaEngine(private val context: Context) {
         delayMs: Long,
         format: AudioExportFormat,
         outputUri: Uri,
+        targetAudioStreamOrdinal: Int = 0,
         onStage: (String, Float) -> Unit,
     ): Long {
         val tempPcm = File(tempDir, "exp_src_${System.nanoTime()}.pcm")
@@ -538,6 +630,7 @@ class AndroidMediaEngine(private val context: Context) {
                 displayName = targetDisplayName,
                 trackIndex = targetTrackIndex,
                 destPcmFile = tempPcm,
+                audioStreamOrdinal = targetAudioStreamOrdinal,
                 onProgress = { onStage("Decoding target audio…", 0.05f + it * 0.45f) },
             )
 
@@ -601,6 +694,7 @@ class AndroidMediaEngine(private val context: Context) {
         delayMs: Long,
         outputLanguageCode: String,
         outputUri: Uri,
+        targetAudioStreamOrdinal: Int = 0,
         onStage: (String, Float) -> Unit,
     ): Pair<Long, String?> {
         val tempDubPcm = File(tempDir, "mux_dub_${System.nanoTime()}.pcm")
@@ -615,6 +709,7 @@ class AndroidMediaEngine(private val context: Context) {
                 displayName = targetDisplayName,
                 trackIndex = targetTrackIndex,
                 destPcmFile = tempDubPcm,
+                audioStreamOrdinal = targetAudioStreamOrdinal,
                 onProgress = { onStage("Decoding target audio…", 0.05f + it * 0.30f) },
             )
 

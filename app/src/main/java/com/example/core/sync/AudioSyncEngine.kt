@@ -123,6 +123,7 @@ class AudioSyncEngine(private val mediaEngine: AndroidMediaEngine) {
                 startMs = refStartMs,
                 durationMs = segDurationMs,
                 targetSampleRateHz = AudioResampler.ANALYSIS_SAMPLE_RATE,
+                audioStreamOrdinal = referenceTrack.audioStreamOrdinal,
             )
 
             val tgtDecoded = mediaEngine.decodeWindowMono(
@@ -132,6 +133,7 @@ class AudioSyncEngine(private val mediaEngine: AndroidMediaEngine) {
                 startMs = tgtStartMs,
                 durationMs = tgtReadMs,
                 targetSampleRateHz = AudioResampler.ANALYSIS_SAMPLE_RATE,
+                audioStreamOrdinal = targetTrack.audioStreamOrdinal,
             )
 
             currentCoroutineContext().ensureActive()

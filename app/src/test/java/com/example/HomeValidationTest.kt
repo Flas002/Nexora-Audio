@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.core.ffmpeg.CodecCapabilityRegistry
+import com.example.core.ffmpeg.FfmpegKitEngine
 import com.example.core.model.AudioTrackInfo
 import com.example.core.model.MediaFileInfo
 import com.example.core.model.ReferenceMode
@@ -157,5 +158,66 @@ class HomeValidationTest {
         assertTrue(aliases.contains("audio/eac3-joc"))
         assertTrue(aliases.contains("audio/x-eac3"))
         assertTrue(aliases.contains("audio/ec3"))
+    }
+
+    @Test
+    fun `ffmpeg decoder output parser extracts real audio decoders and ignores video`() {
+        val sampleOutput = """
+            Decoders:
+             V..... = Video
+             A..... = Audio
+             S..... = Subtitle
+             ------
+             VFS..D h264                 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10
+             A....D ac3                  ATSC A/52A (AC-3)
+             A....D eac3                 ATSC A/52B (AC-3, E-AC-3)
+             A....D dca                  DCA (DTS Coherent Acoustics) (codec dts)
+             A....D truehd               TrueHD
+             AF...D opus                 Opus
+             S..... subrip               SubRip subtitle
+        """.trimIndent()
+
+        val parsed = FfmpegKitEngine.parseDecoderNamesFromOutput(sampleOutput)
+        assertTrue(parsed.contains("ac3"))
+        assertTrue(parsed.contains("eac3"))
+        assertTrue(parsed.contains("dca"))
+        assertTrue(parsed.contains("truehd"))
+        assertTrue(parsed.contains("opus"))
+        assertFalse(parsed.contains("h264"))
+        assertFalse(parsed.contains("subrip"))
+    }
+
+    @Test
+    fun `ffmpeg mime and decoder mappings cover EAC3 AC3 DTS TrueHD and WMA`() {
+        assertEquals(listOf("eac3"), FfmpegKitEngine.ffmpegDecoderCandidatesForMime("audio/eac3"))
+        assertEquals(listOf("eac3"), FfmpegKitEngine.ffmpegDecoderCandidatesForMime("audio/eac3-joc"))
+        assertEquals(listOf("ac3"), FfmpegKitEngine.ffmpegDecoderCandidatesForMime("audio/ac3"))
+        assertEquals(listOf("dca"), FfmpegKitEngine.ffmpegDecoderCandidatesForMime("audio/vnd.dts"))
+        assertEquals(listOf("truehd", "mlp"), FfmpegKitEngine.ffmpegDecoderCandidatesForMime("audio/true-hd"))
+        assertEquals("audio/eac3", FfmpegKitEngine.mimeForFfmpegCodec("eac3"))
+        assertEquals("audio/ac3", FfmpegKitEngine.mimeForFfmpegCodec("ac3"))
+        assertEquals("audio/vnd.dts", FfmpegKitEngine.mimeForFfmpegCodec("dca"))
+        assertEquals("audio/true-hd", FfmpegKitEngine.mimeForFfmpegCodec("truehd"))
+        assertEquals("video/hevc", FfmpegKitEngine.mimeForFfmpegCodec("hevc"))
+    }
+
+    @Test
+    fun `analyze enabled when EAC3 target is backed by bundled FFmpegKit fallback`() {
+        val (refMedia, tracks) = mkvWithOpusAndDts()
+        val refTrack = pickDefaultReferenceTrack(tracks)
+        val (tgtMedia, tgtTrack) = targetEac3(supported = true)
+        val ffmpegBackedTrack = tgtTrack.copy(decoderName = "FFmpegKit (eac3)", audioStreamOrdinal = 0)
+
+        val state = MainUiState(
+            referenceMode = ReferenceMode.VIDEO,
+            referenceMedia = refMedia,
+            selectedReferenceTrack = refTrack,
+            targetMedia = tgtMedia.copy(audioTracks = listOf(ffmpegBackedTrack)),
+            selectedTargetTrack = ffmpegBackedTrack,
+        )
+
+        assertTrue(state.canStartAnalysis)
+        assertNull(state.analyzeDisabledReason)
+        assertFalse(state.hasUnsupportedSelection)
     }
 }

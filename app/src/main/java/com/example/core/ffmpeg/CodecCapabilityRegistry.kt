@@ -189,10 +189,9 @@ object CodecCapabilityRegistry {
     }
 
     /**
-     * Queries all real hardware/software decoders matching [mimeType] or its standard aliases,
-     * plus `MediaCodecList.findDecoderForFormat` when [format] is provided.
+     * Queries only platform Android `MediaCodecList` decoders (excluding FFmpeg fallback).
      */
-    fun findDecoders(mimeType: String, format: MediaFormat? = null): List<String> {
+    fun findMediaCodecDecodersOnly(mimeType: String, format: MediaFormat? = null): List<String> {
         val normalized = mimeType.trim().lowercase()
         val aliases = mimeAliasesFor(normalized)
         if (aliases.any { it == "audio/raw" || it == "audio/wav" || it == "audio/x-wav" || it == "audio/wave" }) {
@@ -211,7 +210,24 @@ object CodecCapabilityRegistry {
                 codecList.findDecoderForFormat(format)?.let { found.add(it) }
             }
         }
+        return found.toList()
+    }
 
+    /**
+     * Queries all real hardware/software decoders matching [mimeType] or its standard aliases,
+     * plus `MediaCodecList.findDecoderForFormat` when [format] is provided, and appends the
+     * bundled FFmpegKit decoder when actually compiled into this APK.
+     */
+    fun findDecoders(mimeType: String, format: MediaFormat? = null): List<String> {
+        val normalized = mimeType.trim().lowercase()
+        val aliases = mimeAliasesFor(normalized)
+        if (aliases.any { it == "audio/raw" || it == "audio/wav" || it == "audio/x-wav" || it == "audio/wave" }) {
+            return listOf("Nexora Streaming PCM Reader")
+        }
+
+        val found = linkedSetOf<String>()
+        found.addAll(findMediaCodecDecodersOnly(normalized, format))
+        FfmpegKitEngine.findDecoderLabelForMime(normalized)?.let { found.add(it) }
         return found.toList()
     }
 
@@ -221,7 +237,8 @@ object CodecCapabilityRegistry {
             return true
         }
         if (FfmpegNativeBridge.isAvailable) return true
-        return findDecoders(normalized, format).isNotEmpty()
+        if (FfmpegKitEngine.canDecodeMime(normalized)) return true
+        return findMediaCodecDecodersOnly(normalized, format).isNotEmpty()
     }
 
     /**
@@ -229,7 +246,7 @@ object CodecCapabilityRegistry {
      * when available, falling back across canonical MIME aliases (e.g. `audio/eac3-joc` -> `audio/eac3`).
      */
     fun createDecoder(mimeType: String, format: MediaFormat): MediaCodec {
-        val decoders = findDecoders(mimeType, format)
+        val decoders = findMediaCodecDecodersOnly(mimeType, format)
         for (name in decoders) {
             if (name == "Nexora Streaming PCM Reader") continue
             val created = runCatching { MediaCodec.createByCodecName(name) }.getOrNull()
@@ -240,38 +257,48 @@ object CodecCapabilityRegistry {
             if (created != null) return created
         }
         throw IllegalStateException(
-            "No decoder available on this device for ${prettyCodecName(mimeType)} ($mimeType).",
+            "No MediaCodec decoder available on this device for ${prettyCodecName(mimeType)} ($mimeType).",
         )
     }
 
     fun inspectAudioCodecs(): List<CodecSupportInfo> {
         val ffmpegBuilt = FfmpegNativeBridge.isAvailable
+        val ffmpegKitBuilt = FfmpegKitEngine.isAvailable
         return codecSpecs.map { spec ->
             val foundDecoders = spec.mimeTypes.flatMap { findDecoders(it) }.distinct()
+            val hasFfmpegKit = spec.mimeTypes.any { FfmpegKitEngine.canDecodeMime(it) }
             val status = when {
                 foundDecoders.isNotEmpty() -> SupportStatus.SUPPORTED
                 ffmpegBuilt -> SupportStatus.SUPPORTED
                 spec.requiresFfmpegWhenMissing -> SupportStatus.REQUIRES_FFMPEG
                 else -> SupportStatus.DEVICE_DEPENDENT
             }
+            val effectiveNote = when {
+                hasFfmpegKit && foundDecoders.none { !it.startsWith("FFmpegKit") } ->
+                    "Decoded offline via bundled FFmpegKit ${FfmpegKitEngine.versionShort()} fallback (16KB-aligned)"
+                ffmpegKitBuilt && spec.requiresFfmpegWhenMissing && !hasFfmpegKit ->
+                    "Not included in this bundled FFmpegKit build; requires custom NDK build"
+                else -> spec.note
+            }
             CodecSupportInfo(
                 codecLabel = spec.label,
                 mimeType = spec.mimeTypes.first(),
                 status = status,
                 decoderNames = foundDecoders,
-                note = spec.note,
+                note = effectiveNote,
             )
         }
     }
 
     fun inspectContainers(): List<ContainerSupportInfo> {
-        val ffmpegBuilt = FfmpegNativeBridge.isAvailable
+        val hasFfmpeg = FfmpegNativeBridge.isAvailable || FfmpegKitEngine.isAvailable
         return listOf(
             ContainerSupportInfo("MP4 / M4V / MOV", ".mp4, .m4v, .mov", SupportStatus.SUPPORTED, "Native demux & zero-loss MediaMuxer output"),
-            ContainerSupportInfo("MKV / WebM", ".mkv, .webm", SupportStatus.SUPPORTED, "Demux via MediaExtractor (codec dependent); export muxes to MP4"),
-            ContainerSupportInfo("MPEG-TS / M2TS", ".ts, .m2ts", SupportStatus.DEVICE_DEPENDENT, "Platform extractor support varies by OEM firmware"),
-            ContainerSupportInfo("AVI / FLV / VOB / MPEG", ".avi, .flv, .vob, .mpg", if (ffmpegBuilt) SupportStatus.SUPPORTED else SupportStatus.REQUIRES_FFMPEG, "Full demuxing requires custom NDK FFmpeg build"),
+            ContainerSupportInfo("MKV / WebM", ".mkv, .webm", SupportStatus.SUPPORTED, if (hasFfmpeg) "Demux via MediaExtractor or bundled FFmpegKit" else "Demux via MediaExtractor (codec dependent); export muxes to MP4"),
+            ContainerSupportInfo("MPEG-TS / M2TS", ".ts, .m2ts", if (hasFfmpeg) SupportStatus.SUPPORTED else SupportStatus.DEVICE_DEPENDENT, if (hasFfmpeg) "Supported via bundled FFmpegKit fallback" else "Platform extractor support varies by OEM firmware"),
+            ContainerSupportInfo("AVI / FLV / VOB / MPEG", ".avi, .flv, .vob, .mpg", if (hasFfmpeg) SupportStatus.SUPPORTED else SupportStatus.REQUIRES_FFMPEG, if (hasFfmpeg) "Demux & decode via bundled FFmpegKit" else "Full demuxing requires custom NDK FFmpeg build"),
             ContainerSupportInfo("3GP", ".3gp", SupportStatus.SUPPORTED, "Native Android demuxing"),
+            ContainerSupportInfo("RAW EAC3 / AC3 / DTS / TrueHD", ".eac3, .ec3, .ac3, .dts, .thd", if (hasFfmpeg) SupportStatus.SUPPORTED else SupportStatus.REQUIRES_FFMPEG, if (hasFfmpeg) "Direct offline probe & decode via bundled FFmpegKit" else "Requires FFmpeg build"),
             ContainerSupportInfo("WAV / FLAC / M4A / MP3 / OGG", ".wav, .flac, .m4a, .mp3, .ogg", SupportStatus.SUPPORTED, "Standalone reference & target audio containers"),
         )
     }

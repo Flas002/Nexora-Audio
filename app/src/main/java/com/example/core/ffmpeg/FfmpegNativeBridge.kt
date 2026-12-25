@@ -15,10 +15,10 @@ object FfmpegNativeBridge {
     }.getOrDefault(false)
 
     val engineSummary: String
-        get() = if (isAvailable) {
-            "Native FFmpeg ARM64 (${nativeGetFfmpegVersion()}) + Native FFT"
-        } else {
-            "Android MediaCodec / MediaExtractor + Kotlin Radix-2 FFT"
+        get() = when {
+            isAvailable -> "Native FFmpeg ARM64 (${nativeGetFfmpegVersion()}) + Native FFT"
+            FfmpegKitEngine.isAvailable -> "Android MediaCodec + Bundled FFmpeg ${FfmpegKitEngine.versionShort()} + Radix-2 FFT"
+            else -> "Android MediaCodec / MediaExtractor + Kotlin Radix-2 FFT"
         }
 
     external fun nativeGetFfmpegVersion(): String

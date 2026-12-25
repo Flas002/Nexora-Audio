@@ -99,6 +99,7 @@ data class AudioTrackInfo(
     val durationMs: Long,
     val isSupportedByDevice: Boolean,
     val decoderName: String? = null,
+    val audioStreamOrdinal: Int = 0,
 ) {
     val channelLayoutLabel: String
         get() = when (channelCount) {
