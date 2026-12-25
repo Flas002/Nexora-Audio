@@ -68,15 +68,40 @@ data class MainUiState(
     val engineSummary: String = FfmpegNativeBridge.engineSummary,
     val statusBannerMessage: String? = null,
 ) {
+    val analyzeDisabledReason: String?
+        get() = when {
+            isInspectingRef || isInspectingTarget -> "Inspecting selected media file…"
+            referenceMedia == null -> "Select a reference video or audio file to continue."
+            selectedReferenceTrack == null -> "No reference audio track selected inside '${referenceMedia.displayName}'."
+            !selectedReferenceTrack.isSupportedByDevice ->
+                "Reference track ${selectedReferenceTrack.codecName} (${selectedReferenceTrack.mimeType}) has no decoder on this device. Choose another track or use a build with FFmpeg."
+            targetMedia == null -> "Select a target dubbed audio file to continue."
+            selectedTargetTrack == null -> "No audio track detected inside '${targetMedia.displayName}'."
+            !selectedTargetTrack.isSupportedByDevice ->
+                "Target codec ${selectedTargetTrack.codecName} (${selectedTargetTrack.mimeType}) has no decoder on this device. Convert to WAV/AAC/FLAC or use a custom FFmpeg build."
+            else -> null
+        }
+
     val canStartAnalysis: Boolean
-        get() = referenceMedia != null &&
-            selectedReferenceTrack != null &&
-            targetMedia != null &&
-            selectedTargetTrack != null &&
-            !isInspectingRef &&
-            !isInspectingTarget &&
-            selectedReferenceTrack.isSupportedByDevice &&
-            selectedTargetTrack.isSupportedByDevice
+        get() = analyzeDisabledReason == null
+
+    val hasUnsupportedSelection: Boolean
+        get() = (selectedReferenceTrack != null && !selectedReferenceTrack.isSupportedByDevice) ||
+            (selectedTargetTrack != null && !selectedTargetTrack.isSupportedByDevice)
+}
+
+internal fun pickDefaultReferenceTrack(tracks: List<AudioTrackInfo>): AudioTrackInfo? {
+    val supported = tracks.filter { it.isSupportedByDevice }
+    if (supported.isNotEmpty()) {
+        return supported.firstOrNull {
+            it.language.equals("eng", ignoreCase = true) || it.language.equals("en", ignoreCase = true)
+        } ?: supported.first()
+    }
+    return tracks.firstOrNull()
+}
+
+internal fun pickDefaultTargetTrack(tracks: List<AudioTrackInfo>): AudioTrackInfo? {
+    return tracks.firstOrNull { it.isSupportedByDevice } ?: tracks.firstOrNull()
 }
 
 class NexoraViewModel(
@@ -131,7 +156,7 @@ class NexoraViewModel(
                 val info = withContext(Dispatchers.IO) {
                     container.mediaEngine.inspectMedia(uri)
                 }
-                val defaultTrack = info.audioTracks.firstOrNull { it.isSupportedByDevice } ?: info.audioTracks.firstOrNull()
+                val defaultTrack = pickDefaultReferenceTrack(info.audioTracks)
                 _uiState.update {
                     it.copy(
                         referenceMedia = info,
@@ -161,7 +186,7 @@ class NexoraViewModel(
                 val info = withContext(Dispatchers.IO) {
                     container.mediaEngine.inspectMedia(uri)
                 }
-                val defaultTrack = info.audioTracks.firstOrNull { it.isSupportedByDevice } ?: info.audioTracks.firstOrNull()
+                val defaultTrack = pickDefaultTargetTrack(info.audioTracks)
                 _uiState.update {
                     it.copy(
                         targetMedia = info,

@@ -146,37 +146,40 @@ class AndroidMediaEngine(private val context: Context) {
 
                 if (mime.startsWith("video/") && videoCodec == null) {
                     videoCodec = CodecCapabilityRegistry.prettyCodecName(mime)
-                } else if (mime.startsWith("audio/")) {
-                    val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                        format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                    } else 2
-                    val sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                        format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                    } else 48000
-                    val bitrate = if (format.containsKey(MediaFormat.KEY_BIT_RATE)) {
-                        format.getInteger(MediaFormat.KEY_BIT_RATE).toLong()
-                    } else 0L
-                    val lang = if (format.containsKey(MediaFormat.KEY_LANGUAGE)) {
-                        format.getString(MediaFormat.KEY_LANGUAGE).orEmpty()
-                    } else "und"
-                    val decoders = CodecCapabilityRegistry.findDecoders(mime)
-                    val supported = decoders.isNotEmpty() || CodecCapabilityRegistry.isMimeSupported(mime)
+                } else {
+                    val normalizedMime = CodecCapabilityRegistry.normalizeTrackMime(mime, displayName)
+                    if (normalizedMime.startsWith("audio/")) {
+                        val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        } else 2
+                        val sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        } else 48000
+                        val bitrate = if (format.containsKey(MediaFormat.KEY_BIT_RATE)) {
+                            format.getInteger(MediaFormat.KEY_BIT_RATE).toLong()
+                        } else 0L
+                        val lang = if (format.containsKey(MediaFormat.KEY_LANGUAGE)) {
+                            format.getString(MediaFormat.KEY_LANGUAGE).orEmpty()
+                        } else "und"
+                        val decoders = CodecCapabilityRegistry.findDecoders(normalizedMime, format)
+                        val supported = decoders.isNotEmpty() || CodecCapabilityRegistry.isMimeSupported(normalizedMime, format)
 
-                    audioTracks.add(
-                        AudioTrackInfo(
-                            trackIndex = i,
-                            codecName = CodecCapabilityRegistry.prettyCodecName(mime),
-                            mimeType = mime,
-                            language = lang,
-                            title = "Track ${audioTracks.size + 1} • ${CodecCapabilityRegistry.prettyCodecName(mime)}",
-                            channelCount = channels,
-                            sampleRateHz = sampleRate,
-                            bitrateBps = bitrate,
-                            durationMs = durationMs,
-                            isSupportedByDevice = supported,
-                            decoderName = decoders.firstOrNull(),
-                        ),
-                    )
+                        audioTracks.add(
+                            AudioTrackInfo(
+                                trackIndex = i,
+                                codecName = CodecCapabilityRegistry.prettyCodecName(normalizedMime),
+                                mimeType = normalizedMime,
+                                language = lang,
+                                title = "Track ${audioTracks.size + 1} • ${CodecCapabilityRegistry.prettyCodecName(normalizedMime)}",
+                                channelCount = channels,
+                                sampleRateHz = sampleRate,
+                                bitrateBps = bitrate,
+                                durationMs = durationMs,
+                                isSupportedByDevice = supported,
+                                decoderName = decoders.firstOrNull(),
+                            ),
+                        )
+                    }
                 }
             }
 
@@ -246,9 +249,10 @@ class AndroidMediaEngine(private val context: Context) {
                 "Audio track index $trackIndex out of range"
             }
             val format = extractor.getTrackFormat(trackIndex)
-            val mime = format.getString(MediaFormat.KEY_MIME)
+            val rawMime = format.getString(MediaFormat.KEY_MIME)
                 ?: throw IllegalStateException("Track $trackIndex missing MIME type")
-            if (!CodecCapabilityRegistry.isMimeSupported(mime)) {
+            val mime = CodecCapabilityRegistry.normalizeTrackMime(rawMime, displayName)
+            if (!CodecCapabilityRegistry.isMimeSupported(mime, format)) {
                 throw IllegalStateException(
                     "Codec ${CodecCapabilityRegistry.prettyCodecName(mime)} ($mime) has no decoder on this device. Install/build the custom ARM64 FFmpeg module to decode it.",
                 )
@@ -266,7 +270,7 @@ class AndroidMediaEngine(private val context: Context) {
             val endUs = startUs + durationMs * 1000L
             extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
-            codec = MediaCodec.createDecoderByType(mime)
+            codec = CodecCapabilityRegistry.createDecoder(mime, format)
             codec.configure(format, null, null, 0)
             codec.start()
 
@@ -419,8 +423,9 @@ class AndroidMediaEngine(private val context: Context) {
         try {
             extractor.setDataSource(context, uri, null)
             val format = extractor.getTrackFormat(trackIndex)
-            val mime = format.getString(MediaFormat.KEY_MIME)
+            val rawMime = format.getString(MediaFormat.KEY_MIME)
                 ?: throw IllegalStateException("Missing MIME type")
+            val mime = CodecCapabilityRegistry.normalizeTrackMime(rawMime, displayName)
             val totalDurationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
                 format.getLong(MediaFormat.KEY_DURATION)
             } else 1L
@@ -432,7 +437,7 @@ class AndroidMediaEngine(private val context: Context) {
             } else 2
 
             extractor.selectTrack(trackIndex)
-            codec = MediaCodec.createDecoderByType(mime)
+            codec = CodecCapabilityRegistry.createDecoder(mime, format)
             codec.configure(format, null, null, 0)
             codec.start()
 

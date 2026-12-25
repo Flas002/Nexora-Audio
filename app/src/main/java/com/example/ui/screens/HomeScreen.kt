@@ -58,11 +58,13 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.model.ReferenceMode
+import com.example.core.model.SupportStatus
 import com.example.core.model.SyncAnalysisResult
 import com.example.ui.MainUiState
 import com.example.ui.components.ConfidenceBadge
 import com.example.ui.components.NexoraTopBar
 import com.example.ui.components.StudioCard
+import com.example.ui.components.SupportBadge
 import com.example.ui.components.formatBytesHuman
 import com.example.ui.components.formatDurationHuman
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -78,6 +80,7 @@ fun HomeScreen(
     onAnalyzeClicked: () -> Unit,
     onOpenHistoryResult: (SyncAnalysisResult) -> Unit,
     onOpenAllHistory: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
 ) {
     val ext = LocalNexoraColors.current
@@ -252,11 +255,22 @@ fun HomeScreen(
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "REFERENCE • ${ref.containerLabel}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "REFERENCE • ${ref.containerLabel}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    if (track != null) {
+                                        SupportBadge(
+                                            status = if (track.isSupportedByDevice) SupportStatus.SUPPORTED
+                                            else SupportStatus.REQUIRES_FFMPEG,
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = ref.displayName,
                                     style = MaterialTheme.typography.titleMedium,
@@ -350,11 +364,22 @@ fun HomeScreen(
                                 } else {
                                     val tgt = uiState.targetMedia
                                     val tTrack = uiState.selectedTargetTrack
-                                    Text(
-                                        text = "TARGET DUB • ${tgt.containerLabel}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ext.accentTeal,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = "TARGET DUB • ${tgt.containerLabel}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (tTrack?.isSupportedByDevice == false) ext.syncWarn else ext.accentTeal,
+                                        )
+                                        if (tTrack != null) {
+                                            SupportBadge(
+                                                status = if (tTrack.isSupportedByDevice) SupportStatus.SUPPORTED
+                                                else SupportStatus.REQUIRES_FFMPEG,
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = tgt.displayName,
                                         style = MaterialTheme.typography.titleMedium,
@@ -443,14 +468,51 @@ fun HomeScreen(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         )
                     }
-                    if (!uiState.canStartAnalysis) {
+                    val disabledReason = uiState.analyzeDisabledReason
+                    if (disabledReason != null) {
                         Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Select both a supported reference source and a target dubbed audio file to begin.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
+                        if (uiState.hasUnsupportedSelection) {
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = ext.syncWarnContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.WarningAmber,
+                                            contentDescription = null,
+                                            tint = ext.syncWarn,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            text = disabledReason,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = ext.syncWarn,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = onOpenSettings,
+                                        modifier = Modifier.testTag("home_codec_diagnostics_button"),
+                                    ) {
+                                        Text("Check Live Codec Diagnostics")
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = disabledReason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .testTag("analyze_disabled_reason_text"),
+                            )
+                        }
                     }
                 }
             }

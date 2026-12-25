@@ -1,7 +1,8 @@
 package com.example.core.ffmpeg
 
-import android.media.MediaCodecInfo
+import android.media.MediaCodec
 import android.media.MediaCodecList
+import android.media.MediaFormat
 import com.example.core.model.CodecSupportInfo
 import com.example.core.model.ContainerSupportInfo
 import com.example.core.model.SupportStatus
@@ -9,6 +10,10 @@ import com.example.core.model.SupportStatus
 /**
  * Probes actual Android [MediaCodecList] decoders on the running device so the app
  * never advertises a codec as supported unless this build can truly decode it.
+ *
+ * Includes MIME alias normalization (e.g. `audio/eac3`, `audio/eac3-joc`, `audio/x-eac3`,
+ * `audio/ec3`, `audio/ec-3`, `audio/ddp`) so real device decoders are never missed due to
+ * OEM or extractor MIME tagging differences.
  */
 object CodecCapabilityRegistry {
 
@@ -17,6 +22,22 @@ object CodecCapabilityRegistry {
         val mimeTypes: List<String>,
         val requiresFfmpegWhenMissing: Boolean,
         val note: String,
+    )
+
+    private val mimeAliasGroups: List<List<String>> = listOf(
+        listOf("audio/eac3", "audio/eac3-joc", "audio/x-eac3", "audio/ec3", "audio/ec-3", "audio/ddp"),
+        listOf("audio/ac3", "audio/x-ac3", "audio/dolby-ac3"),
+        listOf("audio/mp4a-latm", "audio/aac", "audio/x-aac", "audio/aacp", "audio/mp4"),
+        listOf("audio/opus", "audio/x-opus"),
+        listOf("audio/vorbis", "audio/x-vorbis"),
+        listOf("audio/mpeg", "audio/mp3", "audio/x-mp3"),
+        listOf("audio/flac", "audio/x-flac"),
+        listOf("audio/raw", "audio/wav", "audio/x-wav", "audio/wave"),
+        listOf("audio/alac", "audio/x-alac"),
+        listOf("audio/vnd.dts", "audio/dts", "audio/x-dts"),
+        listOf("audio/vnd.dts.hd", "audio/dts-hd", "audio/vnd.dts.hd;profile=lbr"),
+        listOf("audio/true-hd", "audio/truehd", "audio/x-truehd", "audio/mlp"),
+        listOf("audio/x-ms-wma", "audio/wma"),
     )
 
     private val codecSpecs = listOf(
@@ -94,34 +115,133 @@ object CodecCapabilityRegistry {
         ),
     )
 
-    private val decoderMapCache: Map<String, List<String>> by lazy {
+    @Volatile
+    private var decoderMapCache: Map<String, List<String>>? = null
+
+    private fun getDecoderMap(): Map<String, List<String>> {
+        val existing = decoderMapCache
+        if (!existing.isNullOrEmpty()) return existing
+
         val map = mutableMapOf<String, MutableList<String>>()
         runCatching {
             val infos = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
             for (info in infos) {
                 if (info.isEncoder) continue
                 for (type in info.supportedTypes) {
-                    val key = type.lowercase()
+                    val key = type.trim().lowercase()
                     map.getOrPut(key) { mutableListOf() }.add(info.name)
                 }
             }
         }
-        map
+        if (map.isNotEmpty()) {
+            decoderMapCache = map
+        }
+        return map
     }
 
-    fun findDecoders(mimeType: String): List<String> {
-        val key = mimeType.lowercase()
-        if (key == "audio/raw" || key == "audio/wav" || key == "audio/x-wav") {
+    /**
+     * Returns canonical and alias MIME types for [mimeType] (e.g. EAC3 <-> EAC3-JOC <-> EC3).
+     */
+    fun mimeAliasesFor(mimeType: String): List<String> {
+        val normalized = mimeType.trim().lowercase()
+        if (normalized.isEmpty()) return emptyList()
+        val group = mimeAliasGroups.firstOrNull { normalized in it }
+        return if (group != null) {
+            // Put exact reported MIME first, then all aliases
+            (listOf(normalized) + group).distinct()
+        } else {
+            listOf(normalized)
+        }
+    }
+
+    /**
+     * Infers canonical MIME type from filename extension when a container or raw bitstream
+     * reports an empty or generic MIME (such as `application/octet-stream`).
+     */
+    fun normalizeTrackMime(reportedMime: String, displayName: String = ""): String {
+        val cleaned = reportedMime.trim().lowercase()
+        if (cleaned.startsWith("audio/") && cleaned != "audio/octet-stream" && cleaned != "audio/*") {
+            return when (cleaned) {
+                "audio/x-eac3", "audio/ec3", "audio/ec-3", "audio/ddp" -> "audio/eac3"
+                "audio/x-ac3", "audio/dolby-ac3" -> "audio/ac3"
+                "audio/x-opus" -> "audio/opus"
+                "audio/x-flac" -> "audio/flac"
+                "audio/x-mp3", "audio/mp3" -> "audio/mpeg"
+                "audio/aac", "audio/x-aac", "audio/aacp" -> "audio/mp4a-latm"
+                else -> cleaned
+            }
+        }
+        return when (displayName.substringAfterLast('.', "").lowercase()) {
+            "eac3", "ec3", "ddp" -> "audio/eac3"
+            "ac3" -> "audio/ac3"
+            "opus" -> "audio/opus"
+            "flac" -> "audio/flac"
+            "mp3" -> "audio/mpeg"
+            "aac", "m4a" -> "audio/mp4a-latm"
+            "ogg", "oga" -> "audio/vorbis"
+            "wav", "pcm" -> "audio/raw"
+            "alac" -> "audio/alac"
+            "dts" -> "audio/vnd.dts"
+            "thd" -> "audio/true-hd"
+            "wma" -> "audio/x-ms-wma"
+            else -> cleaned
+        }
+    }
+
+    /**
+     * Queries all real hardware/software decoders matching [mimeType] or its standard aliases,
+     * plus `MediaCodecList.findDecoderForFormat` when [format] is provided.
+     */
+    fun findDecoders(mimeType: String, format: MediaFormat? = null): List<String> {
+        val normalized = mimeType.trim().lowercase()
+        val aliases = mimeAliasesFor(normalized)
+        if (aliases.any { it == "audio/raw" || it == "audio/wav" || it == "audio/x-wav" || it == "audio/wave" }) {
             return listOf("Nexora Streaming PCM Reader")
         }
-        return decoderMapCache[key].orEmpty()
+
+        val map = getDecoderMap()
+        val found = linkedSetOf<String>()
+        for (alias in aliases) {
+            map[alias]?.forEach { found.add(it) }
+        }
+
+        if (format != null && found.isEmpty()) {
+            runCatching {
+                val codecList = MediaCodecList(MediaCodecList.ALL_CODECS)
+                codecList.findDecoderForFormat(format)?.let { found.add(it) }
+            }
+        }
+
+        return found.toList()
     }
 
-    fun isMimeSupported(mimeType: String): Boolean {
-        val key = mimeType.lowercase()
-        if (key == "audio/raw" || key == "audio/wav" || key == "audio/x-wav") return true
+    fun isMimeSupported(mimeType: String, format: MediaFormat? = null): Boolean {
+        val normalized = mimeType.trim().lowercase()
+        if (normalized == "audio/raw" || normalized == "audio/wav" || normalized == "audio/x-wav" || normalized == "audio/wave") {
+            return true
+        }
         if (FfmpegNativeBridge.isAvailable) return true
-        return decoderMapCache[key]?.isNotEmpty() == true
+        return findDecoders(normalized, format).isNotEmpty()
+    }
+
+    /**
+     * Creates a real Android [MediaCodec] decoder using the exact discovered decoder name
+     * when available, falling back across canonical MIME aliases (e.g. `audio/eac3-joc` -> `audio/eac3`).
+     */
+    fun createDecoder(mimeType: String, format: MediaFormat): MediaCodec {
+        val decoders = findDecoders(mimeType, format)
+        for (name in decoders) {
+            if (name == "Nexora Streaming PCM Reader") continue
+            val created = runCatching { MediaCodec.createByCodecName(name) }.getOrNull()
+            if (created != null) return created
+        }
+        for (alias in mimeAliasesFor(mimeType)) {
+            val created = runCatching { MediaCodec.createDecoderByType(alias) }.getOrNull()
+            if (created != null) return created
+        }
+        throw IllegalStateException(
+            "No decoder available on this device for ${prettyCodecName(mimeType)} ($mimeType).",
+        )
     }
 
     fun inspectAudioCodecs(): List<CodecSupportInfo> {
@@ -156,21 +276,21 @@ object CodecCapabilityRegistry {
         )
     }
 
-    fun prettyCodecName(mimeType: String): String = when (mimeType.lowercase()) {
-        "audio/mp4a-latm" -> "AAC"
-        "audio/eac3" -> "EAC3"
+    fun prettyCodecName(mimeType: String): String = when (mimeType.trim().lowercase()) {
+        "audio/mp4a-latm", "audio/aac", "audio/x-aac", "audio/aacp" -> "AAC"
+        "audio/eac3", "audio/x-eac3", "audio/ec3", "audio/ec-3", "audio/ddp" -> "EAC3"
         "audio/eac3-joc" -> "EAC3-JOC (Atmos)"
-        "audio/ac3" -> "AC3"
-        "audio/mpeg" -> "MP3"
-        "audio/flac" -> "FLAC"
-        "audio/opus" -> "Opus"
-        "audio/vorbis" -> "Vorbis"
-        "audio/raw", "audio/wav", "audio/x-wav" -> "PCM / WAV"
-        "audio/alac" -> "ALAC"
-        "audio/vnd.dts" -> "DTS"
-        "audio/vnd.dts.hd" -> "DTS-HD"
-        "audio/true-hd" -> "TrueHD"
-        "audio/x-ms-wma" -> "WMA"
+        "audio/ac3", "audio/x-ac3", "audio/dolby-ac3" -> "AC3"
+        "audio/mpeg", "audio/mp3", "audio/x-mp3" -> "MP3"
+        "audio/flac", "audio/x-flac" -> "FLAC"
+        "audio/opus", "audio/x-opus" -> "Opus"
+        "audio/vorbis", "audio/x-vorbis" -> "Vorbis"
+        "audio/raw", "audio/wav", "audio/x-wav", "audio/wave" -> "PCM / WAV"
+        "audio/alac", "audio/x-alac" -> "ALAC"
+        "audio/vnd.dts", "audio/dts", "audio/x-dts" -> "DTS"
+        "audio/vnd.dts.hd", "audio/dts-hd" -> "DTS-HD"
+        "audio/true-hd", "audio/truehd", "audio/x-truehd", "audio/mlp" -> "TrueHD"
+        "audio/x-ms-wma", "audio/wma" -> "WMA"
         "video/avc" -> "H.264 / AVC"
         "video/hevc" -> "H.265 / HEVC"
         "video/x-vnd.on2.vp9" -> "VP9"
@@ -193,7 +313,7 @@ object CodecCapabilityRegistry {
             "vob" -> "VOB"
             "flv" -> "FLV"
             "3gp" -> "3GP"
-            "eac3", "ec3" -> "EAC3"
+            "eac3", "ec3", "ddp" -> "EAC3"
             "ac3" -> "AC3"
             "aac" -> "AAC"
             "m4a" -> "M4A"
@@ -202,20 +322,11 @@ object CodecCapabilityRegistry {
             "dts" -> "DTS"
             "thd" -> "TrueHD"
             "opus" -> "Opus"
-            "ogg" -> "OGG"
+            "ogg", "oga" -> "OGG"
             "wav" -> "WAV"
             "alac" -> "ALAC"
             "wma" -> "WMA"
             else -> mimeType.substringAfter('/', "MEDIA").uppercase()
-        }
-    }
-
-    fun checkCodecInfo(mimeType: String): Boolean {
-        return try {
-            if (isMimeSupported(mimeType)) return true
-            MediaCodecInfo::class.java != null && false
-        } catch (_: Exception) {
-            false
         }
     }
 }

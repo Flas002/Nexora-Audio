@@ -269,6 +269,12 @@ private fun NexoraAppRoot(viewModel: NexoraViewModel) {
                                         launchSingleTop = true
                                     }
                                 },
+                                onOpenSettings = {
+                                    navController.navigate(Routes.SETTINGS) {
+                                        popUpTo(Routes.HOME) { saveState = true }
+                                        launchSingleTop = true
+                                    }
+                                },
                                 onOpenAbout = {
                                     navController.navigate(Routes.ABOUT)
                                 },
