@@ -1,0 +1,40 @@
+<resources>
+    <string name="app_name">Nexora Audio Sync</string>
+    <string name="app_brand_caps">NEXORA AUDIO SYNC</string>
+    <string name="developer_name">Nexora</string>
+    <string name="developer_tagline">Precision offline audio synchronization</string>
+    <string name="notification_channel_sync_name">Audio Sync Processing</string>
+    <string name="notification_channel_sync_desc">Shows live progress while analyzing or exporting audio tracks offline.</string>
+
+    <string name="nav_home">Home</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_about">About</string>
+
+    <string name="mode_video_title">Reference Video</string>
+    <string name="mode_video_subtitle">Extract &amp; align against an embedded video track (MKV, MP4, MOV, WebM)</string>
+    <string name="mode_audio_title">Reference Audio</string>
+    <string name="mode_audio_subtitle">Compare original &amp; dubbed audio files directly without video</string>
+    <string name="target_audio_title">Target Dubbed Audio</string>
+    <string name="target_audio_subtitle">Select the separate dubbed audio file to calculate delay for</string>
+    <string name="action_analyze_sync">Analyze Audio Sync</string>
+    <string name="action_select_file">Select File</string>
+    <string name="action_change_file">Change File</string>
+    <string name="action_fine_tune">Fine Tune</string>
+    <string name="action_export">Export</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_back">Back</string>
+    <string name="action_clear_cache">Clear Temp Cache</string>
+
+    <string name="confidence_high">HIGH</string>
+    <string name="confidence_medium">MEDIUM</string>
+    <string name="confidence_low">LOW</string>
+    <string name="confidence_manual">MANUAL VERIFICATION REQUIRED</string>
+
+    <string name="delay_convention_positive">Delay target audio (+%1$d ms)</string>
+    <string name="delay_convention_negative">Advance target audio (%1$d ms)</string>
+    <string name="delay_convention_zero">Target audio is already aligned (0 ms)</string>
+    <string name="empty_history_title">No analyses yet</string>
+    <string name="empty_history_tip">Select a reference and dubbed audio track on Home to run your first offline sync check.</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Nexora Audio Sync",
+  "description": "Offline multi-segment FFT cross-correlation and audio fingerprinting tool to align dubbed audio tracks with original video or audio references.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
